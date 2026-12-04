@@ -13,6 +13,7 @@ const lightNodePlugin = require('./plugins/LightNode');
 
 const conf = require('./config');
 const { Database } = require('./libs/Database');
+const { unloadPluginProcess } = require('./libs/util/pluginLifecycle');
 
 const logger = createLogger({
   format: format.combine(
@@ -56,11 +57,20 @@ const send = (plugin, message) => {
     currentJobId = 1;
   }
   newMessage.jobId = currentJobId;
-  plugin.cp.send(newMessage);
+  if (!plugin.cp.connected) {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     jobs.set(currentJobId, {
       message: newMessage,
       resolve,
+    });
+    plugin.cp.send(newMessage, (error) => {
+      if (error) {
+        jobs.delete(newMessage.jobId);
+        logger.error(`[${plugin.name}] IPC send error: ${error.message || error}`);
+        resolve(null);
+      }
     });
   });
 };
@@ -126,23 +136,8 @@ const loadPlugin = (newPlugin, requestedPlugins) => {
 };
 
 const unloadPlugin = async (plugin) => {
-  let res = null;
   const plg = getPlugin(plugin);
-  if (plg) {
-    logger.info(`unloading plugin ${plugin.PLUGIN_NAME}`);
-    // res = await send(plg, { action: 'stop' });
-    // Add timeout to prevent hanging if plugin doesn't respond
-    const timeout = new Promise((resolve) => setTimeout(() => {
-      logger.error(`[${plugin.PLUGIN_NAME}] stop request timed out`);
-      resolve(null);
-    }, 6000));
-
-    const sendPromise = send(plg, { action: 'stop' });
-    res = await Promise.race([sendPromise, timeout]);
-
-    plg.cp.kill('SIGINT');
-  }
-  return res;
+  return unloadPluginProcess(plg, send, logger, 6000);
 };
 
 const stop = async () => {

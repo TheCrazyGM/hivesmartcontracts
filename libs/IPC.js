@@ -3,18 +3,32 @@ class IPC {
     this.ipcId = ipcId;
     this.jobs = new Map();
     this.currentJobId = 0;
+
+    if (typeof process.send === 'function') {
+      // Let master coordinate ordered IPC shutdown when a process manager signals the cgroup.
+      process.on('SIGTERM', () => {});
+      process.on('disconnect', () => process.exit(0));
+    }
   }
 
   send(message) {
+    if (!process.connected || typeof process.send !== 'function') {
+      return Promise.resolve(null);
+    }
     const newMessage = { ...message, from: this.ipcId, type: 'request' };
     this.currentJobId += 1;
     newMessage.jobId = this.currentJobId;
     // console.log(newMessage.jobId, newMessage.to, newMessage.from, newMessage.type )
-    process.send(newMessage);
     return new Promise((resolve) => {
       this.jobs.set(this.currentJobId, {
         message: newMessage,
         resolve,
+      });
+      process.send(newMessage, undefined, undefined, (error) => {
+        if (error) {
+          this.jobs.delete(newMessage.jobId);
+          resolve(null);
+        }
       });
     });
   }
@@ -38,8 +52,11 @@ class IPC {
   }
 
   sendWithoutResponse(message) {
+    if (!process.connected || typeof process.send !== 'function') {
+      return;
+    }
     const newMessage = { ...message, from: this.ipcId };
-    process.send(newMessage);
+    process.send(newMessage, undefined, undefined, () => {});
   }
 
   onReceiveMessage(callback) {
