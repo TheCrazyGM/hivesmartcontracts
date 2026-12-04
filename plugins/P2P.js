@@ -15,9 +15,9 @@ const { Queue } = require('../libs/Queue');
 const { IPC } = require('../libs/IPC');
 const { Database } = require('../libs/Database');
 const {
-  MAX_PROPOSE_ROUND_RETRIES,
   getRetryDelay,
   isRetryableTimeoutError,
+  shouldRetryRoundProposition,
 } = require('../libs/util/p2pRetry');
 const { calculateRoundHash: calculateBlockRangeHash } = require('../libs/util/roundHash');
 
@@ -230,16 +230,17 @@ const proposeRound = async (witness, round, retry = 0) => {
       } else {
         log.warn(`Error posting to ${witness} / round ${round.round} / ${response.data.error.code} / ${response.data.error.message}`);
 
-        if (currentRound === round.round
+        if (shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)
           && (response.data.error.message === 'current round is lower'
             || response.data.error.message === 'current witness is different')) {
-          if (retry < MAX_PROPOSE_ROUND_RETRIES) {
-            // Worst case is under 99 seconds including four 10-second requests.
-            setTimeout(() => {
-              console.log(`propose round: retry ${retry + 1}`);
-              proposeRound(witness, round, retry + 1);
-            }, getRetryDelay(retry));
-          }
+          // Worst case is under 99 seconds including four 10-second requests.
+          setTimeout(() => {
+            if (!shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)) {
+              return;
+            }
+            console.log(`propose round: retry ${retry + 1}`);
+            proposeRound(witness, round, retry + 1);
+          }, getRetryDelay(retry));
         }
       }
     } else {
@@ -247,10 +248,12 @@ const proposeRound = async (witness, round, retry = 0) => {
     }
   } catch (error) {
     log.warn(`Error posting to ${witness} / round ${round.round} / ${error}`);
-    if (currentRound === round.round
-      && isRetryableTimeoutError(error)
-      && retry < MAX_PROPOSE_ROUND_RETRIES) {
+    if (shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)
+      && isRetryableTimeoutError(error)) {
       setTimeout(() => {
+        if (!shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)) {
+          return;
+        }
         console.log(`propose round: retry ${retry + 1}`);
         proposeRound(witness, round, retry + 1);
       }, getRetryDelay(retry));
@@ -354,7 +357,9 @@ const manageRoundProposition = async () => {
 
     if (block !== null) {
       const startblockNum = params.lastVerifiedBlockNumber + 1;
+      const hashStartMs = Date.now();
       const calculatedRoundHash = await calculateRoundHash(startblockNum, lastBlockRound);
+      console.log(`calculated round ${currentRound} hash in ${Date.now() - hashStartMs}ms (concurrency=${roundHashConcurrency})`);
       const signature = signPayload(calculatedRoundHash, true);
 
       lastProposedRoundNumber = currentRound;
@@ -545,6 +550,7 @@ const init = async (conf, callback) => {
       server = http.createServer(serverP2P)
         .listen(p2pPort, () => {
           log.warn(`P2P server now listening on port ${p2pPort}`); // eslint-disable-line
+          console.log(`P2P roundHashConcurrency: ${roundHashConcurrency}`);
         });
 
       manageRoundProposition();

@@ -4,6 +4,7 @@ const {
   MAX_PROPOSE_ROUND_RETRIES,
   getRetryDelay,
   isRetryableTimeoutError,
+  shouldRetryRoundProposition,
 } = require('../libs/util/p2pRetry');
 
 describe('P2P round retry backoff', () => {
@@ -45,5 +46,15 @@ describe('P2P round retry backoff', () => {
     );
     assert.equal(isRetryableTimeoutError(new Error('connect ECONNREFUSED 1.2.3.4:5001')), false);
     assert.equal(isRetryableTimeoutError(null), false);
+  });
+
+  it('aborts retries once the round advances or the proposition is already broadcast', () => {
+    const activeProposal = { round: 100 };
+    assert.equal(shouldRetryRoundProposition(100, 100, activeProposal, 0), true);
+    assert.equal(shouldRetryRoundProposition(100, 100, activeProposal, 2), true);
+    assert.equal(shouldRetryRoundProposition(100, 100, activeProposal, 3), false);
+    assert.equal(shouldRetryRoundProposition(101, 100, activeProposal, 0), false);
+    assert.equal(shouldRetryRoundProposition(100, 100, null, 0), false);
+    assert.equal(shouldRetryRoundProposition(100, 100, { round: 101 }, 0), false);
   });
 });
