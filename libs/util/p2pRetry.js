@@ -20,8 +20,16 @@ const isRetryableTimeoutError = (error) => {
     || /timeout of \d+ms exceeded/i.test(message);
 };
 
+const shouldRetryRoundProposition = (currentRound, targetRound, lastProposedRound, retry) => (
+  currentRound === targetRound
+  && lastProposedRound !== null
+  && lastProposedRound.round === targetRound
+  && retry < MAX_PROPOSE_ROUND_RETRIES
+);
+
 module.exports = {
   MAX_PROPOSE_ROUND_RETRIES,
   getRetryDelay,
   isRetryableTimeoutError,
+  shouldRetryRoundProposition,
 };
