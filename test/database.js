@@ -102,4 +102,46 @@ describe('Database', function () {
     assert.equal(getCleanupDecision(1000, 0, 1000, 3).shouldSkip, false);
     assert.equal(getCleanupDecision(1500, 3, 1000, 3).shouldSkip, false);
   });
+
+  it('returns the collection when it exists without using strict mode', async () => {
+    let listCollectionsArgs = null;
+    let collectionArgs = null;
+    const expectedCollection = { collectionName: 'chain' };
+    const database = {
+      listCollections: (...args) => {
+        listCollectionsArgs = args;
+        return {
+          toArray: async () => [{ name: 'chain' }],
+        };
+      },
+      collection: (...args) => {
+        collectionArgs = args;
+        return expectedCollection;
+      },
+    };
+
+    const result = await Database.prototype.getCollection.call({ database }, 'chain');
+
+    assert.strictEqual(result, expectedCollection);
+    assert.deepEqual(listCollectionsArgs, [{ name: 'chain' }, { nameOnly: true }]);
+    assert.deepEqual(collectionArgs, ['chain']);
+  });
+
+  it('returns null when the collection does not exist', async () => {
+    let collectionCalled = false;
+    const database = {
+      listCollections: () => ({
+        toArray: async () => [],
+      }),
+      collection: () => {
+        collectionCalled = true;
+        return {};
+      },
+    };
+
+    const result = await Database.prototype.getCollection.call({ database }, 'missing_table');
+
+    assert.strictEqual(result, null);
+    assert.strictEqual(collectionCalled, false);
+  });
 });
