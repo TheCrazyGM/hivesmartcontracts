@@ -126,17 +126,14 @@ class Database {
     return null;
   }
 
-  getCollection(name) {
-    return new Promise((resolve) => {
-      this.database.collection(name, { strict: true }, (err, collection) => {
-        // collection does not exist
-        if (err) {
-          resolve(null);
-        } else {
-          resolve(collection);
-        }
-      });
-    });
+  async getCollection(name) {
+    const collections = await this.database
+      .listCollections({ name }, { nameOnly: true })
+      .toArray();
+    if (collections.length === 0) {
+      return null;
+    }
+    return this.database.collection(name);
   }
 
   async init(databaseURL, databaseName, lightNode = false, blocksToKeep = 864000) {
