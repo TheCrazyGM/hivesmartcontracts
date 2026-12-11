@@ -49,6 +49,7 @@
     "hashVerificationNode": false,
     "hashVerificationConfig": {
         "nodes": [],
+        "excludeNodes": [],
         "beaconUrl": "",
         "beaconRefreshIntervalMs": 300000,
         "beaconMinScore": 70,

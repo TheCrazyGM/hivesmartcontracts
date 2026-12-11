@@ -20,20 +20,53 @@ const normalizeBlockchainUrl = (rawUrl) => {
   return `${withoutTrailingSlash}/blockchain`;
 };
 
-const dedupeNormalizedUrls = (urls) => {
+const extractHostname = (rawValue) => {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withScheme).hostname.toLowerCase();
+  } catch (error) {
+    return null;
+  }
+};
+
+const buildExcludedHosts = (selfDomain, excludeNodes) => {
+  const excluded = new Set();
+  const addHost = (val) => {
+    const host = extractHostname(val);
+    if (host) excluded.add(host);
+  };
+  addHost(selfDomain);
+  if (Array.isArray(excludeNodes)) {
+    excludeNodes.forEach(addHost);
+  }
+  return excluded;
+};
+
+const dedupeNormalizedUrls = (urls, excludedHosts = null) => {
   const seen = new Set();
   const result = [];
   urls.forEach((rawUrl) => {
     const normalized = normalizeBlockchainUrl(rawUrl);
-    if (normalized && !seen.has(normalized)) {
-      seen.add(normalized);
-      result.push(normalized);
+    if (!normalized || seen.has(normalized)) return;
+    if (excludedHosts && excludedHosts.size > 0) {
+      const host = extractHostname(normalized);
+      if (host && excludedHosts.has(host)) return;
     }
+    seen.add(normalized);
+    result.push(normalized);
   });
   return result;
 };
 
-const filterBeaconNodes = (beaconNodes, { minScore, matchVersion, localVersion }) => {
+const filterBeaconNodes = (beaconNodes, {
+  minScore,
+  matchVersion,
+  localVersion,
+  excludedHosts = null,
+}) => {
   if (!Array.isArray(beaconNodes)) return [];
   const matching = beaconNodes
     .filter((entry) => {
@@ -45,11 +78,15 @@ const filterBeaconNodes = (beaconNodes, { minScore, matchVersion, localVersion }
       if (matchVersion && localVersion && entry.version !== localVersion) {
         return false;
       }
+      if (excludedHosts && excludedHosts.size > 0) {
+        const host = extractHostname(entry.endpoint);
+        if (host && excludedHosts.has(host)) return false;
+      }
       return true;
     })
     .sort((a, b) => b.score - a.score);
 
-  return dedupeNormalizedUrls(matching.map((entry) => entry.endpoint));
+  return dedupeNormalizedUrls(matching.map((entry) => entry.endpoint), excludedHosts);
 };
 
 const defaultSleep = (ms) => new Promise((resolve) => {
@@ -62,6 +99,7 @@ class HashVerifier {
       hashVerificationNode = false,
       hashVerificationConfig = {},
       localVersion = null,
+      selfDomain = null,
       httpClient = axios,
       logger = console,
       now = () => Date.now(),
@@ -71,6 +109,8 @@ class HashVerifier {
     const config = hashVerificationConfig && typeof hashVerificationConfig === 'object'
       ? hashVerificationConfig
       : {};
+
+    this.excludedHosts = buildExcludedHosts(selfDomain, config.excludeNodes);
 
     const initialStatic = [];
     if (Array.isArray(config.nodes)) {
@@ -82,7 +122,7 @@ class HashVerifier {
       initialStatic.push(hashVerificationNode);
     }
 
-    this.staticNodes = dedupeNormalizedUrls(initialStatic);
+    this.staticNodes = dedupeNormalizedUrls(initialStatic, this.excludedHosts);
     this.nodes = [...this.staticNodes];
 
     this.beaconUrl = typeof config.beaconUrl === 'string' && config.beaconUrl.trim()
@@ -187,9 +227,10 @@ class HashVerifier {
         minScore: this.beaconMinScore,
         matchVersion: this.beaconMatchVersion,
         localVersion: this.localVersion,
+        excludedHosts: this.excludedHosts,
       });
       if (discovered.length > 0) {
-        this.nodes = dedupeNormalizedUrls([...discovered, ...this.staticNodes]);
+        this.nodes = dedupeNormalizedUrls([...discovered, ...this.staticNodes], this.excludedHosts);
         if (this.cursor >= this.nodes.length) {
           this.cursor = 0;
         }
@@ -401,5 +442,6 @@ class HashVerifier {
 module.exports = {
   HashVerifier,
   normalizeBlockchainUrl,
+  extractHostname,
   filterBeaconNodes,
 };

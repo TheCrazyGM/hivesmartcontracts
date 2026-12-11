@@ -3,6 +3,7 @@ const assert = require('assert').strict;
 const {
   HashVerifier,
   normalizeBlockchainUrl,
+  extractHostname,
   filterBeaconNodes,
 } = require('../libs/util/hashVerifier');
 
@@ -203,6 +204,56 @@ describe('HashVerifier', () => {
     headBlock = 205;
     const b204Ready = await verifier.getBlock(204);
     assert.equal(b204Ready.blockNumber, 204);
+    verifier.stop();
+  });
+
+  it('excludes selfDomain and explicit excludeNodes from both Beacon and static pools', async () => {
+    assert.equal(extractHostname('he.c0ff33a.uk'), 'he.c0ff33a.uk');
+    assert.equal(extractHostname('https://v6-he.atexoras.com:2083/blockchain'), 'v6-he.atexoras.com');
+
+    const httpClient = async (req) => {
+      if (req.method === 'GET') {
+        return {
+          data: [
+            {
+              endpoint: 'https://he.c0ff33a.uk',
+              version: 'ivm-1.1.7',
+              score: 95,
+              features: ['get_block_info'],
+            },
+            {
+              endpoint: 'https://v6-he.atexoras.com:2083',
+              version: 'ivm-1.1.7',
+              score: 85,
+              features: ['get_block_info'],
+            },
+            {
+              endpoint: 'https://api2.hive-engine.com/rpc/',
+              version: 'ivm-1.1.7',
+              score: 80,
+              features: ['get_block_info'],
+            },
+          ],
+        };
+      }
+      return { data: { result: { blockNumber: req.data.params.blockNumber } } };
+    };
+
+    const verifier = new HashVerifier({
+      hashVerificationNode: 'https://he.c0ff33a.uk/blockchain',
+      hashVerificationConfig: {
+        nodes: ['https://he.c0ff33a.uk/blockchain', 'https://v6-he.atexoras.com:2083'],
+        excludeNodes: ['api2.hive-engine.com'],
+        beaconUrl: 'https://beacon.peakd.com/api/he/nodes',
+      },
+      localVersion: 'ivm-1.1.7',
+      selfDomain: 'he.c0ff33a.uk',
+      httpClient,
+      logger: silentLogger,
+    });
+
+    await verifier.init();
+    assert.deepEqual(verifier.getNodes(), ['https://v6-he.atexoras.com:2083/blockchain']);
     verifier.stop();
   });
 });
