@@ -100,9 +100,11 @@ async function producePendingTransactions(
     log.info(`Start session for block ${newBlock.blockNumber}`);
     const session = database.startSession();
 
-    const mainBlock = (!hashVerifier || !hashVerifier.isEnabled())
+    const verificationResult = (!hashVerifier || !hashVerifier.isEnabled())
       ? null
-      : (await hashVerifier.getBlock(newBlock.blockNumber));
+      : (await hashVerifier.getBlockWithMeta(newBlock.blockNumber));
+    const mainBlock = verificationResult ? verificationResult.block : null;
+    const verifiedByNode = verificationResult ? verificationResult.node : null;
     try {
       await session.withTransaction(async (liveSession) => {
         log.info(`WithTransaction invoked for block ${newBlock.blockNumber}`);
@@ -112,17 +114,18 @@ async function producePendingTransactions(
 
           if (newBlock.transactions.length > 0 || newBlock.virtualTransactions.length > 0) {
             if (mainBlock && newBlock.hash) {
-              console.log(`Sidechain Block ${mainBlock.blockNumber}, Main db hash: ${mainBlock.databaseHash}, Main block hash: ${mainBlock.hash}, This db hash: ${newBlock.databaseHash}, This block hash: ${newBlock.hash}`); // eslint-disable-line no-console
+              const nodeSuffix = verifiedByNode ? `, Node: ${verifiedByNode}` : '';
+              console.log(`Sidechain Block ${mainBlock.blockNumber}${nodeSuffix}, Main db hash: ${mainBlock.databaseHash}, Main block hash: ${mainBlock.hash}, This db hash: ${newBlock.databaseHash}, This block hash: ${newBlock.hash}`); // eslint-disable-line no-console
 
               if (mainBlock.databaseHash !== newBlock.databaseHash
                   || mainBlock.hash !== newBlock.hash) {
-                throw new Error(`Block mismatch with api \nMain: ${JSON.stringify(mainBlock, null, 2)}, \nThis: ${JSON.stringify(newBlock, null, 2)}`);
+                throw new Error(`Block mismatch with api${verifiedByNode ? ` (${verifiedByNode})` : ''} \nMain: ${JSON.stringify(mainBlock, null, 2)}, \nThis: ${JSON.stringify(newBlock, null, 2)}`);
               }
             }
 
             await addBlock(newBlock);
           } else if (mainBlock?.refHiveBlockNumber === newBlock.refHiveBlockNumber) {
-            throw new Error(`Block mismatch with api \nMain: ${JSON.stringify(mainBlock, null, 2)}, \nThis: ${JSON.stringify(newBlock, null, 2)}`);
+            throw new Error(`Block mismatch with api${verifiedByNode ? ` (${verifiedByNode})` : ''} \nMain: ${JSON.stringify(mainBlock, null, 2)}, \nThis: ${JSON.stringify(newBlock, null, 2)}`);
           }
         } catch (e) {
           // Log and rethrow as generic Error to prevent any transactional retry

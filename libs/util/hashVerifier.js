@@ -161,7 +161,7 @@ class HashVerifier {
     while (this.prefetchQueue.length > 0) {
       const item = this.prefetchQueue.shift();
       this.prefetchCache.delete(item.blockNumber);
-      item.resolve(null);
+      item.resolve({ block: null, node: null });
     }
   }
 
@@ -246,14 +246,14 @@ class HashVerifier {
   }
 
   async fetchBlockFromPool(blockNumber) {
-    if (this.nodes.length === 0) return null;
+    if (this.nodes.length === 0) return { block: null, node: null };
 
     const triedNodes = new Set();
     for (let attempt = 1; attempt <= this.maxRetries; attempt += 1) {
-      if (this.stopped) return null;
+      if (this.stopped) return { block: null, node: null };
 
       const node = this.pickNode(triedNodes);
-      if (!node) return null;
+      if (!node) return { block: null, node: null };
       triedNodes.add(node);
 
       this.requestId += 1;
@@ -276,7 +276,7 @@ class HashVerifier {
         const block = response && response.data ? response.data.result : null;
         if (block) {
           this.nodeCooldowns.delete(node);
-          return block;
+          return { block, node };
         }
       } catch (error) {
         if (this.nodeCooldownMs > 0) {
@@ -295,7 +295,7 @@ class HashVerifier {
       }
     }
 
-    return null;
+    return { block: null, node: null };
   }
 
   evictBefore(blockNumber) {
@@ -342,15 +342,15 @@ class HashVerifier {
       const next = this.prefetchQueue.shift();
       this.inFlightPrefetches += 1;
       this.fetchBlockFromPool(next.blockNumber)
-        .then((block) => {
-          if (!block) {
+        .then((result) => {
+          if (!result || !result.block) {
             this.liveHeadPaused = true;
             this.clearPendingPrefetchQueue();
           }
-          next.resolve(block);
+          next.resolve(result || { block: null, node: null });
         })
         .catch(() => {
-          next.resolve(null);
+          next.resolve({ block: null, node: null });
         })
         .finally(() => {
           this.inFlightPrefetches -= 1;
@@ -359,25 +359,25 @@ class HashVerifier {
     }
   }
 
-  async getBlock(blockNumber) {
-    if (!this.isEnabled()) return null;
+  async getBlockWithMeta(blockNumber) {
+    if (!this.isEnabled()) return { block: null, node: null };
 
     this.evictBefore(blockNumber);
 
-    let blockPromise;
+    let resultPromise;
     if (this.prefetchCache.has(blockNumber)) {
-      blockPromise = this.prefetchCache.get(blockNumber);
+      resultPromise = this.prefetchCache.get(blockNumber);
       this.prefetchCache.delete(blockNumber);
     } else {
-      blockPromise = this.fetchBlockFromPool(blockNumber);
+      resultPromise = this.fetchBlockFromPool(blockNumber);
     }
 
     if (this.prefetchWindow > 0 && !this.liveHeadPaused) {
       this.schedulePrefetch(blockNumber + 1);
     }
 
-    const block = await blockPromise;
-    if (block) {
+    const result = (await resultPromise) || { block: null, node: null };
+    if (result.block) {
       if (this.liveHeadPaused) {
         this.liveHeadPaused = false;
         if (this.prefetchWindow > 0) {
@@ -389,7 +389,12 @@ class HashVerifier {
       this.clearPendingPrefetchQueue();
     }
 
-    return block;
+    return result;
+  }
+
+  async getBlock(blockNumber) {
+    const result = await this.getBlockWithMeta(blockNumber);
+    return result ? result.block : null;
   }
 }
 
