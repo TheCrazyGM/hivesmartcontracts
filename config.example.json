@@ -47,6 +47,18 @@
         "port" : 5002
     },
     "hashVerificationNode": false,
+    "hashVerificationConfig": {
+        "nodes": [],
+        "beaconUrl": "",
+        "beaconRefreshIntervalMs": 300000,
+        "beaconMinScore": 70,
+        "beaconMatchVersion": true,
+        "prefetchWindow": 0,
+        "prefetchConcurrency": 4,
+        "requestTimeoutMs": 10000,
+        "maxRetries": 3,
+        "retryDelayMs": 3000
+    },
     "streamerConfig": {
         "antiForkBufferMaxSize": 2,
         "maxQps": 1,
