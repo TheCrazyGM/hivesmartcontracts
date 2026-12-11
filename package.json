@@ -42,7 +42,7 @@
   "author": "Harpagon210 <harpagon210@gmail.com>",
   "license": "MIT",
   "dependencies": {
-    "@srbde/pollen": "^1.0.1",
+    "@srbde/pollen": "^1.0.6",
     "axios": "^1.7.9",
     "bignumber.js": "^8.1.1",
     "body-parser": "^1.20.2",
