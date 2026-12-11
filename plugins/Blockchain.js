@@ -1,10 +1,11 @@
-const axios = require('axios');
 const log = require('loglevel');
 const { Block } = require('../libs/Block');
 const { Transaction } = require('../libs/Transaction');
 const { IPC } = require('../libs/IPC');
 const { Database } = require('../libs/Database');
 const { Bootstrap } = require('../contracts/bootstrap/Bootstrap');
+const { HashVerifier } = require('../libs/util/hashVerifier');
+const { version: localVersion } = require('../package.json');
 
 const PLUGIN_PATH = require.resolve(__filename);
 const { PLUGIN_NAME, PLUGIN_ACTIONS } = require('./Blockchain.constants');
@@ -16,7 +17,7 @@ let database = null;
 let javascriptVMTimeout = 0;
 let producing = false;
 let stopRequested = false;
-let hashVerificationNode = false;
+let hashVerifier = null;
 let enablePerUserTxLimit = true;
 
 const createGenesisBlock = async (payload) => {
@@ -70,34 +71,6 @@ function getRefBlockNumber(block) {
   return block.refHiveBlockNumber;
 }
 
-let gbid = 1;
-async function getBlock(node, blockNumber, tries = 1) {
-  gbid += 1;
-  try {
-    const block = (await axios({
-      url: node,
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-      },
-      data: {
-        jsonrpc: '2.0', id: gbid, method: 'getBlockInfo', params: { blockNumber },
-      },
-    })).data.result;
-    if (block) {
-      return block;
-    }
-  } catch (error) {
-    if (tries >= 3) {
-      console.error(error);
-      return null;
-    }
-  }
-  console.log(`Attempt #${tries} failed, retrying...`);
-  await new Promise(r => setTimeout(() => r(), 3000));
-  return await getBlock(node, blockNumber, tries + 1);
-}
-  
 // produce all the pending transactions, that will result in the creation of a block
 async function producePendingTransactions(
   refHiveBlockNumber, refHiveBlockId, prevRefHiveBlockId, transactions, timestamp,
@@ -126,7 +99,9 @@ async function producePendingTransactions(
     log.info(`Start session for block ${newBlock.blockNumber}`);
     const session = database.startSession();
 
-    const mainBlock = !hashVerificationNode ? null : (await getBlock(hashVerificationNode, newBlock.blockNumber));
+    const mainBlock = (!hashVerifier || !hashVerifier.isEnabled())
+      ? null
+      : (await hashVerifier.getBlock(newBlock.blockNumber));
     try {
       await session.withTransaction(async (liveSession) => {
         log.info(`WithTransaction invoked for block ${newBlock.blockNumber}`);
@@ -209,6 +184,7 @@ function stop(callback) {
     setTimeout(() => stop(callback), 500);
   } else {
     stopRequested = false;
+    if (hashVerifier) hashVerifier.stop();
     if (database) database.close();
     callback();
   }
@@ -220,9 +196,22 @@ const init = async (conf, callback) => {
     databaseName,
   } = conf;
   javascriptVMTimeout = conf.javascriptVMTimeout; // eslint-disable-line prefer-destructuring
-  hashVerificationNode = conf.hashVerificationNode; // eslint-disable-line prefer-destructuring
   enablePerUserTxLimit = conf.enablePerUserTxLimit; // eslint-disable-line prefer-destructuring
   log.setDefaultLevel(conf.defaultLogLevel ? conf.defaultLogLevel : 'warn');
+
+  hashVerifier = new HashVerifier({
+    hashVerificationNode: conf.hashVerificationNode,
+    hashVerificationConfig: conf.hashVerificationConfig,
+    localVersion,
+    logger: {
+      // eslint-disable-next-line no-console
+      info: (...args) => console.log(...args),
+      warn: (...args) => log.warn(...args),
+      // eslint-disable-next-line no-console
+      error: (...args) => console.error(...args),
+    },
+  });
+  await hashVerifier.init();
 
   database = new Database();
   await database.init(databaseURL, databaseName);
