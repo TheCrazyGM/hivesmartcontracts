@@ -218,6 +218,7 @@ const init = async (conf, callback) => {
     hashVerificationNode: conf.hashVerificationNode,
     hashVerificationConfig: conf.hashVerificationConfig,
     localVersion,
+    selfDomain: conf.domain,
     logger: {
       // eslint-disable-next-line no-console
       info: (...args) => console.log(...args),
