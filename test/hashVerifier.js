@@ -180,14 +180,16 @@ describe('HashVerifier', () => {
       logger: silentLogger,
     });
 
-    const b200 = await verifier.getBlock(200);
-    const b201 = await verifier.getBlock(201);
-    const b202 = await verifier.getBlock(202);
-    const b203 = await verifier.getBlock(203);
-    assert.equal(b200.blockNumber, 200);
-    assert.equal(b201.blockNumber, 201);
-    assert.equal(b202.blockNumber, 202);
-    assert.equal(b203.blockNumber, 203);
+    const b200 = await verifier.getBlockWithMeta(200);
+    const b201 = await verifier.getBlockWithMeta(201);
+    const b202 = await verifier.getBlockWithMeta(202);
+    const b203 = await verifier.getBlockWithMeta(203);
+    assert.equal(b200.block.blockNumber, 200);
+    assert.ok(b200.node.startsWith('https://n'));
+    assert.equal(b201.block.blockNumber, 201);
+    assert.ok(b201.node.startsWith('https://n'));
+    assert.equal(b202.block.blockNumber, 202);
+    assert.equal(b203.block.blockNumber, 203);
     // 1 cold foreground fetch + at most prefetchConcurrency (2) background prefetches.
     assert.ok(maxInFlight <= 3, `expected maxInFlight <= 3, got ${maxInFlight}`);
     const fetched200to203 = fetchedBlocks.filter((b) => b >= 200 && b <= 203);
