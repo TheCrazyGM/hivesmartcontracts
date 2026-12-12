@@ -58,7 +58,8 @@
         "prefetchConcurrency": 4,
         "requestTimeoutMs": 10000,
         "maxRetries": 3,
-        "retryDelayMs": 3000
+        "retryDelayMs": 3000,
+        "rogueNodeCooldownMs": 3600000
     },
     "streamerConfig": {
         "antiForkBufferMaxSize": 2,
