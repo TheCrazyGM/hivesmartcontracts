@@ -256,4 +256,77 @@ describe('HashVerifier', () => {
     assert.deepEqual(verifier.getNodes(), ['https://v6-he.atexoras.com:2083/blockchain']);
     verifier.stop();
   });
+
+  it('quarantines a rogue node when a second peer disagrees on a mismatched block', async () => {
+    const currentTime = 10000;
+    const calls = [];
+    const httpClient = async (req) => {
+      const { blockNumber } = req.data.params;
+      calls.push({ url: req.url, blockNumber });
+      if (req.url === 'https://rogue.example/blockchain') {
+        return {
+          data: {
+            result: { blockNumber, hash: 'bad-hash', databaseHash: 'bad-db' },
+          },
+        };
+      }
+      return {
+        data: {
+          result: { blockNumber, hash: 'good-hash', databaseHash: 'good-db' },
+        },
+      };
+    };
+
+    const verifier = new HashVerifier({
+      hashVerificationConfig: {
+        nodes: ['https://rogue.example', 'https://healthy.example'],
+        rogueNodeCooldownMs: 60000,
+        retryDelayMs: 0,
+      },
+      httpClient,
+      logger: silentLogger,
+      now: () => currentTime,
+    });
+
+    const first = await verifier.getBlockWithMeta(65356361);
+    assert.equal(first.node, 'https://rogue.example/blockchain');
+
+    const check = await verifier.crossCheckMismatch(65356361, first.node, first.block);
+    assert.equal(check.confirmedSuspect, true);
+    assert.equal(check.altResult.node, 'https://healthy.example/blockchain');
+    assert.equal(check.altResult.block.hash, 'good-hash');
+
+    // Subsequent fetches skip the quarantined rogue node completely.
+    const next1 = await verifier.getBlockWithMeta(65356362);
+    const next2 = await verifier.getBlockWithMeta(65356363);
+    assert.equal(next1.node, 'https://healthy.example/blockchain');
+    assert.equal(next2.node, 'https://healthy.example/blockchain');
+
+    // If two nodes agree on the same hash, crossCheckMismatch does NOT quarantine.
+    const agreeVerifier = new HashVerifier({
+      hashVerificationConfig: {
+        nodes: ['https://good1.example', 'https://good2.example'],
+        rogueNodeCooldownMs: 60000,
+      },
+      httpClient: async (req) => ({
+        data: {
+          result: {
+            blockNumber: req.data.params.blockNumber,
+            hash: 'consensus-hash',
+            databaseHash: 'consensus-db',
+          },
+        },
+      }),
+      logger: silentLogger,
+    });
+    const agreeFirst = await agreeVerifier.getBlockWithMeta(65356361);
+    const agreeCheck = await agreeVerifier.crossCheckMismatch(
+      65356361,
+      agreeFirst.node,
+      agreeFirst.block,
+    );
+    assert.equal(agreeCheck.confirmedSuspect, false);
+    verifier.stop();
+    agreeVerifier.stop();
+  });
 });

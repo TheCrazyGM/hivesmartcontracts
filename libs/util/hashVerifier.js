@@ -8,6 +8,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_DELAY_MS = 3000;
 const DEFAULT_NODE_COOLDOWN_MS = 30000;
+const DEFAULT_ROGUE_NODE_COOLDOWN_MS = 3600000;
 
 const normalizeBlockchainUrl = (rawUrl) => {
   if (typeof rawUrl !== 'string') return null;
@@ -160,6 +161,10 @@ class HashVerifier {
     this.nodeCooldownMs = Number.isInteger(config.nodeCooldownMs) && config.nodeCooldownMs >= 0
       ? config.nodeCooldownMs
       : DEFAULT_NODE_COOLDOWN_MS;
+    this.rogueNodeCooldownMs = Number.isInteger(config.rogueNodeCooldownMs)
+      && config.rogueNodeCooldownMs >= 0
+      ? config.rogueNodeCooldownMs
+      : DEFAULT_ROGUE_NODE_COOLDOWN_MS;
 
     this.httpClient = httpClient;
     this.logger = logger;
@@ -169,6 +174,7 @@ class HashVerifier {
     this.cursor = 0;
     this.requestId = 0;
     this.nodeCooldowns = new Map();
+    this.quarantinedNodes = new Map();
     this.prefetchCache = new Map();
     this.prefetchQueue = [];
     this.inFlightPrefetches = 0;
@@ -254,46 +260,83 @@ class HashVerifier {
     return this.getNodes();
   }
 
-  pickNode(triedNodes) {
+  isNodeQuarantined(node, currentTime = this.now()) {
+    const until = this.quarantinedNodes.get(node);
+    if (!until) return false;
+    if (until <= currentTime) {
+      this.quarantinedNodes.delete(node);
+      return false;
+    }
+    return true;
+  }
+
+  quarantineNode(node) {
+    if (!node) return;
+    if (this.rogueNodeCooldownMs > 0) {
+      this.quarantinedNodes.set(node, this.now() + this.rogueNodeCooldownMs);
+    }
+    // Purge prefetched entries so no other blocks from the rogue node are served.
+    this.clearPendingPrefetchQueue();
+    this.prefetchCache.clear();
+  }
+
+  pickNode(triedNodes, extraExcluded = null) {
     const count = this.nodes.length;
     if (count === 0) return null;
     const currentTime = this.now();
+    const isExcluded = (candidate) => Boolean(extraExcluded && extraExcluded.has(candidate));
 
-    // First pass: round-robin for an untried, non-cooled-down node.
+    // First pass: round-robin for an untried, non-quarantined, non-cooled-down node.
     for (let i = 0; i < count; i += 1) {
       const idx = (this.cursor + i) % count;
       const candidate = this.nodes[idx];
       const cooldownUntil = this.nodeCooldowns.get(candidate) || 0;
-      if (!triedNodes.has(candidate) && cooldownUntil <= currentTime) {
+      if (
+        !triedNodes.has(candidate)
+        && !isExcluded(candidate)
+        && !this.isNodeQuarantined(candidate, currentTime)
+        && cooldownUntil <= currentTime
+      ) {
         this.cursor = (idx + 1) % count;
         return candidate;
       }
     }
 
-    // Second pass: any untried node even if currently cooled down.
+    // Second pass: any untried, non-quarantined node even if temporarily cooled down.
     for (let i = 0; i < count; i += 1) {
       const idx = (this.cursor + i) % count;
       const candidate = this.nodes[idx];
-      if (!triedNodes.has(candidate)) {
+      if (
+        !triedNodes.has(candidate)
+        && !isExcluded(candidate)
+        && !this.isNodeQuarantined(candidate, currentTime)
+      ) {
         this.cursor = (idx + 1) % count;
         return candidate;
       }
     }
 
-    // Third pass: all nodes were tried; advance round-robin cursor.
-    const idx = this.cursor % count;
-    this.cursor = (idx + 1) % count;
-    return this.nodes[idx];
+    // Third pass: all eligible nodes were tried; rotate among non-excluded, non-quarantined nodes.
+    for (let i = 0; i < count; i += 1) {
+      const idx = (this.cursor + i) % count;
+      const candidate = this.nodes[idx];
+      if (!isExcluded(candidate) && !this.isNodeQuarantined(candidate, currentTime)) {
+        this.cursor = (idx + 1) % count;
+        return candidate;
+      }
+    }
+
+    return null;
   }
 
-  async fetchBlockFromPool(blockNumber) {
+  async fetchBlockFromPool(blockNumber, { extraExcluded = null } = {}) {
     if (this.nodes.length === 0) return { block: null, node: null };
 
     const triedNodes = new Set();
     for (let attempt = 1; attempt <= this.maxRetries; attempt += 1) {
       if (this.stopped) return { block: null, node: null };
 
-      const node = this.pickNode(triedNodes);
+      const node = this.pickNode(triedNodes, extraExcluded);
       if (!node) return { block: null, node: null };
       triedNodes.add(node);
 
@@ -431,6 +474,31 @@ class HashVerifier {
     }
 
     return result;
+  }
+
+  async crossCheckMismatch(blockNumber, suspectNode, suspectBlock) {
+    if (!suspectNode || !suspectBlock) {
+      return { confirmedSuspect: false, altResult: null };
+    }
+    const excluded = new Set([suspectNode]);
+    const altResult = await this.fetchBlockFromPool(blockNumber, { extraExcluded: excluded });
+    if (!altResult || !altResult.block) {
+      return { confirmedSuspect: false, altResult: null };
+    }
+
+    const sameBlock = altResult.block.hash === suspectBlock.hash
+      && altResult.block.databaseHash === suspectBlock.databaseHash;
+    if (sameBlock) {
+      return { confirmedSuspect: false, altResult };
+    }
+
+    this.quarantineNode(suspectNode);
+    if (this.logger && typeof this.logger.warn === 'function') {
+      this.logger.warn(
+        `[HashVerifier] Node ${suspectNode} disagreed with ${altResult.node} on block ${blockNumber}; quarantining ${suspectNode} for ${this.rogueNodeCooldownMs} ms and retrying`,
+      );
+    }
+    return { confirmedSuspect: true, altResult };
   }
 
   async getBlock(blockNumber) {

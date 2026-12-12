@@ -72,10 +72,23 @@ function getRefBlockNumber(block) {
   return block.refHiveBlockNumber;
 }
 
+const isApiMismatchError = (error) => {
+  if (!error) return false;
+  const message = String(error.message || error);
+  return message.includes('tx hash mismatch with api')
+    || message.includes('Block mismatch with api');
+};
+
 // produce all the pending transactions, that will result in the creation of a block
 async function producePendingTransactions(
-  refHiveBlockNumber, refHiveBlockId, prevRefHiveBlockId, transactions, timestamp,
+  refHiveBlockNumber,
+  refHiveBlockId,
+  prevRefHiveBlockId,
+  transactions,
+  timestamp,
+  options = {},
 ) {
+  const { preloadedVerification = null, isMismatchRetry = false } = options;
   const previousBlock = await getLatestBlockMetadata();
   if (previousBlock) {
     // skip block if it has been parsed already
@@ -100,11 +113,14 @@ async function producePendingTransactions(
     log.info(`Start session for block ${newBlock.blockNumber}`);
     const session = database.startSession();
 
-    const verificationResult = (!hashVerifier || !hashVerifier.isEnabled())
-      ? null
-      : (await hashVerifier.getBlockWithMeta(newBlock.blockNumber));
+    let verificationResult = preloadedVerification;
+    if (!verificationResult && hashVerifier && hashVerifier.isEnabled()) {
+      verificationResult = await hashVerifier.getBlockWithMeta(newBlock.blockNumber);
+    }
     const mainBlock = verificationResult ? verificationResult.block : null;
     const verifiedByNode = verificationResult ? verificationResult.node : null;
+    let apiMismatchError = null;
+    let sessionEnded = false;
     try {
       await session.withTransaction(async (liveSession) => {
         log.info(`WithTransaction invoked for block ${newBlock.blockNumber}`);
@@ -128,6 +144,9 @@ async function producePendingTransactions(
             throw new Error(`Block mismatch with api${verifiedByNode ? ` (${verifiedByNode})` : ''} \nMain: ${JSON.stringify(mainBlock, null, 2)}, \nThis: ${JSON.stringify(newBlock, null, 2)}`);
           }
         } catch (e) {
+          if (isApiMismatchError(e)) {
+            apiMismatchError = e;
+          }
           // Log and rethrow as generic Error to prevent any transactional retry
           log.warn(e);
           throw new Error("Error while procesing block");
@@ -136,10 +155,32 @@ async function producePendingTransactions(
       });
     } catch (e) {
       log.warn(e);
+      if (!isMismatchRetry && apiMismatchError && verifiedByNode && hashVerifier) {
+        await database.endSession();
+        sessionEnded = true;
+        const crossCheck = await hashVerifier.crossCheckMismatch(
+          newBlock.blockNumber,
+          verifiedByNode,
+          mainBlock,
+        );
+        if (crossCheck.confirmedSuspect && crossCheck.altResult) {
+          await producePendingTransactions(
+            refHiveBlockNumber,
+            refHiveBlockId,
+            prevRefHiveBlockId,
+            transactions,
+            timestamp,
+            { preloadedVerification: crossCheck.altResult, isMismatchRetry: true },
+          );
+          return;
+        }
+      }
       throw e;
     } finally {
       log.info(`End session for block ${newBlock.blockNumber}`);
-      await database.endSession();
+      if (!sessionEnded) {
+        await database.endSession();
+      }
     }
   } else {
     throw new Error('block not found');
