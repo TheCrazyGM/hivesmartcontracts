@@ -18,6 +18,8 @@ const {
   getRetryDelay,
   isRetryableTimeoutError,
   shouldRetryRoundProposition,
+  isRetryableRoundError,
+  getRoundHashMismatchError,
 } = require('../libs/util/p2pRetry');
 const { calculateRoundHash: calculateBlockRangeHash } = require('../libs/util/roundHash');
 
@@ -228,11 +230,12 @@ const proposeRound = async (witness, round, retry = 0) => {
       if (response.data.result) {
         await verifyRoundHandler(witness, response.data.result);
       } else {
-        log.warn(`Error posting to ${witness} / round ${round.round} / ${response.data.error.code} / ${response.data.error.message}`);
+        const { error: rpcError } = response.data;
+        const reason = rpcError.data && rpcError.data.reason ? ` / ${rpcError.data.reason}` : '';
+        log.warn(`Error posting to ${witness} / round ${round.round} / ${rpcError.code} / ${rpcError.message}${reason}`);
 
         if (shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)
-          && (response.data.error.message === 'current round is lower'
-            || response.data.error.message === 'current witness is different')) {
+          && isRetryableRoundError(rpcError)) {
           // Worst case is under 99 seconds including four 10-second requests.
           setTimeout(() => {
             if (!shouldRetryRoundProposition(currentRound, round.round, lastProposedRound, retry)) {
@@ -443,7 +446,8 @@ const proposeRoundHandler = async (args, callback) => {
         }
         if (!calculatedRoundHash) log.warn('null while verifying round hash proposal');
 
-        if (calculatedRoundHash === roundHash) {
+        const mismatchError = getRoundHashMismatchError(calculatedRoundHash, roundHash);
+        if (!mismatchError) {
           if (round > lastVerifiedRoundNumber) {
             lastVerifiedRoundNumber = round;
           }
@@ -458,10 +462,7 @@ const proposeRoundHandler = async (args, callback) => {
           callback(null, roundPayload);
           console.log('verified round', round);
         } else {
-          callback({
-            code: 404,
-            message: 'round hash different',
-          }, null);
+          callback(mismatchError, null);
         }
       } else {
         callback({
